@@ -173,10 +173,13 @@ jobs:
         run: |
           set -eu
           base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
-          curl -fsSL -o gitleaks.tar.gz "${base}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl -fsSL -o gitleaks-checksums.txt "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
-          sha256sum --check --ignore-missing gitleaks-checksums.txt
-          tar -xzf gitleaks.tar.gz gitleaks
+          asset="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$asset" "${base}/${asset}"
+          curl -fsSL -o checksums.txt "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          # The checksums file lists every release asset; verify only the one we
+          # downloaded, and fail if it has no entry.
+          grep " ${asset}\$" checksums.txt | sha256sum --check -
+          tar -xzf "$asset" gitleaks
           ./gitleaks version
 
       - name: Scan the repository history for secrets
