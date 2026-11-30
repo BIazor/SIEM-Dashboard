@@ -319,6 +319,7 @@ These checks were run against this repository with Semgrep 1.187.0 and Gitleaks 
 | Vulnerable sample (SQL injection, command injection, MD5, `eval`) | 4 findings (3 high) — gate fails with exit 1 |
 | Fake credential sample (`sk_live_...`, never committed) | 1 finding — Gitleaks exits 1, gate fails, value redacted in logs and SARIF |
 | `actionlint` on both workflows | no errors |
+| GitHub Actions execution | [run 46337841377](https://github.com/BIazor/SIEM-Dashboard/actions/runs/46337841377): checkout, Semgrep, Gitleaks and reporting all succeeded, including the SARIF upload to code scanning |
 
 `security/semgrep/tests/` contains the annotated fixtures used to prove each custom rule still fires on
 vulnerable code and stays quiet on the safe equivalent.
