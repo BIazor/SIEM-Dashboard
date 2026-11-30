@@ -1,0 +1,3 @@
+# Scanner versions used by .github/workflows/security-pipeline.yml.
+# Bump deliberately: a new version can add or remove rules.
+semgrep==1.187.0

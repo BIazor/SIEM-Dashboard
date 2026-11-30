@@ -1,0 +1,12 @@
+# Semgrep honours .gitignore as well, but these paths matter when a scan runs
+# against a working tree that still contains local build output.
+backend/.venv/
+backend/data/
+frontend/node_modules/
+frontend/dist/
+screenshots/
+
+# Rule test targets contain deliberately vulnerable snippets and fake
+# credentials. They are exercised by `semgrep --test`, never by a scan of the
+# application, so they must not appear as findings.
+security/semgrep/tests/

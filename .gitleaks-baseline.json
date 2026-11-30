@@ -1,0 +1,23 @@
+[
+ {
+  "RuleID": "generic-api-key",
+  "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+  "StartLine": 20,
+  "EndLine": 20,
+  "StartColumn": 11,
+  "EndColumn": 67,
+  "Match": "SECRET_KEY\": \"REDACTED\"",
+  "Secret": "REDACTED",
+  "File": "backend/tests/conftest.py",
+  "SymlinkFile": "",
+  "Commit": "a5c2c79f109e88e58a7110c376000cfc94bdfd4d",
+  "Link": "https://github.com/BIazor/SIEM-Dashboard/blob/a5c2c79f109e88e58a7110c376000cfc94bdfd4d/backend/tests/conftest.py#L20",
+  "Entropy": 4.746617,
+  "Author": "BIazor",
+  "Email": "BIazor@users.noreply.github.com",
+  "Date": "2026-11-13T01:40:44Z",
+  "Message": "Add Aegis SOC: AI-assisted security operations platform\n\nInitial public release of the working SOC analyst console: authenticated\nWazuh/Sysmon ingestion and normalisation, rule-based detection and correlation,\nan investigator agent plus an independent critic over read-only tools, and a\nhuman approval gate with an audit trail. Includes the React/TypeScript\ndashboard, Docker Compose deployment files, 63 backend tests and full design,\nsecurity and acceptance documentation.\n\nExclude coverage output from version control: the .coverage database embeds\nabsolute build-host paths.",
+  "Tags": [],
+  "Fingerprint": "a5c2c79f109e88e58a7110c376000cfc94bdfd4d:backend/tests/conftest.py:generic-api-key:20"
+ }
+]

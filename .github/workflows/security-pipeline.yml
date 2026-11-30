@@ -1,0 +1,279 @@
+name: Security Pipeline
+
+# DevSecOps gates for changes to this repository.
+#
+#   checkout -> Semgrep SAST  -> report
+#            -> Gitleaks scan -> report
+#
+# Runs on pushes to the long-lived branches and on every pull request. A push
+# to a feature branch is covered by its pull request, so the same commit is not
+# scanned twice; the concurrency group also cancels superseded runs.
+#
+# Every third-party action is pinned to a full commit SHA (the version is in a
+# trailing comment) so a moved tag cannot change what runs here.
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+# Least privilege at the workflow level. Jobs that need to write SARIF results
+# to the Security tab raise `security-events: write` locally.
+permissions:
+  contents: read
+
+concurrency:
+  group: security-pipeline-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.13"
+  GITLEAKS_VERSION: "8.30.1"
+
+jobs:
+  checkout:
+    name: Repository checkout
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the security configuration is present
+        run: |
+          set -eu
+          missing=0
+          for path in \
+            .gitleaks.toml \
+            .semgrepignore \
+            security/requirements-security.txt \
+            security/semgrep/rules/python.yaml \
+            security/semgrep/rules/typescript.yaml \
+            scripts/security_gate.py
+          do
+            if [ ! -f "$path" ]; then
+              echo "::error file=$path::$path is required by the security pipeline"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Security configuration is incomplete; scanners were not started."
+            exit 1
+          fi
+          echo "Scanning ${GITHUB_REPOSITORY} at ${GITHUB_SHA}"
+          echo "Event: ${GITHUB_EVENT_NAME}, ref: ${GITHUB_REF_NAME}"
+          echo "Repository visibility: ${{ github.event.repository.private && 'private' || 'public' }}"
+
+  semgrep:
+    name: Semgrep SAST
+    needs: checkout
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to GitHub code scanning
+    env:
+      # High-severity findings block a pull request. Medium/low are reported.
+      MAX_HIGH_FINDINGS: "0"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: security/requirements-security.txt
+
+      - name: Install Semgrep (pinned)
+        run: python -m pip install --disable-pip-version-check -r security/requirements-security.txt
+
+      - name: Validate the custom rules against their test cases
+        run: semgrep --test --config security/semgrep/rules security/semgrep/tests
+
+      - name: Scan the source tree
+        id: scan
+        run: |
+          set -o pipefail
+          set +e
+          semgrep scan \
+            --config p/security-audit \
+            --config p/secrets \
+            --config security/semgrep/rules/python.yaml \
+            --config security/semgrep/rules/typescript.yaml \
+            --sarif \
+            --output semgrep.sarif \
+            --metrics=off \
+            --disable-version-check
+          status=$?
+          set -e
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          # 0 = scan completed, 1 = findings (a normal outcome; the gate below
+          # decides), anything else = the scanner itself failed.
+          if [ "${status}" -gt 1 ]; then
+            echo "::error::Semgrep could not complete the scan (exit code ${status}). This is a scanner error, not a finding."
+            exit "${status}"
+          fi
+
+      - name: Apply the security gate
+        if: always()
+        run: >-
+          python3 scripts/security_gate.py
+          --sarif semgrep.sarif
+          --label "Semgrep SAST"
+          --fail-on-high "${MAX_HIGH_FINDINGS}"
+          --summary-out reports/semgrep-summary.json
+
+      - name: Preserve the SARIF report as an artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: semgrep-reports
+          path: |
+            semgrep.sarif
+            reports/semgrep-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the SARIF report to GitHub code scanning
+        # Code scanning is free for public repositories. A private repository
+        # needs GitHub Code Security (GHAS) enabled; the SARIF artifact above is
+        # the fallback until then.
+        if: always() && github.event.repository.private == false
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.28.19
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+  gitleaks:
+    name: Gitleaks secret scan
+    needs: checkout
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to GitHub code scanning
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          fetch-depth: 0 # secrets removed in a later commit are still in history
+          persist-credentials: false
+
+      - name: Install Gitleaks (pinned, checksum verified)
+        run: |
+          set -eu
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -fsSL -o gitleaks.tar.gz "${base}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o gitleaks-checksums.txt "${base}/gitleaks_${GITLEAKS_VERSION}_checksums.txt"
+          sha256sum --check --ignore-missing gitleaks-checksums.txt
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks version
+
+      - name: Scan the repository history for secrets
+        id: scan
+        run: |
+          set +e
+          args=(
+            git .
+            --config .gitleaks.toml
+            --redact
+            --report-format sarif
+            --report-path gitleaks.sarif
+            --no-banner
+            --verbose
+            --exit-code 1
+          )
+          # Apply a baseline only if one has been committed; this keeps a
+          # historical, accepted finding from blocking every future run.
+          if [ -f .gitleaks-baseline.json ]; then
+            args+=(--baseline-path .gitleaks-baseline.json)
+            echo "Using .gitleaks-baseline.json"
+          fi
+          ./gitleaks "${args[@]}"
+          status=$?
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+          # 0 = clean, 1 = leaks found (the gate explains and fails). Gitleaks
+          # prints its own error above when it cannot run at all.
+          if [ "${status}" -gt 1 ]; then
+            echo "::error::Gitleaks could not complete the scan (exit code ${status}). This is a scanner error, not a finding."
+            exit "${status}"
+          fi
+
+      - name: Apply the secret gate
+        if: always()
+        run: >-
+          python3 scripts/security_gate.py
+          --sarif gitleaks.sarif
+          --label "Gitleaks secrets"
+          --fail-on-any
+          --default-level error
+          --summary-out reports/gitleaks-summary.json
+
+      - name: Preserve the SARIF report as an artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gitleaks-reports
+          path: |
+            gitleaks.sarif
+            reports/gitleaks-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the SARIF report to GitHub code scanning
+        if: always() && github.event.repository.private == false
+        uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3.28.19
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  report:
+    name: Security result reporting
+    needs: [checkout, semgrep, gitleaks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the reporter script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Download the scanner summaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "*-reports"
+          path: reports
+          merge-multiple: true
+
+      - name: Aggregate the results
+        run: python3 scripts/security_gate.py --aggregate reports
+
+      - name: Pipeline verdict
+        if: always()
+        env:
+          CHECKOUT_RESULT: ${{ needs.checkout.result }}
+          SEMGREP_RESULT: ${{ needs.semgrep.result }}
+          GITLEAKS_RESULT: ${{ needs.gitleaks.result }}
+        run: |
+          set -eu
+          echo "checkout=${CHECKOUT_RESULT} semgrep=${SEMGREP_RESULT} gitleaks=${GITLEAKS_RESULT}"
+          for result in "${CHECKOUT_RESULT}" "${SEMGREP_RESULT}" "${GITLEAKS_RESULT}"; do
+            if [ "${result}" != "success" ]; then
+              echo "::error::A security job did not succeed. Read its log and the SARIF artifact; findings and scanner errors are reported separately."
+              exit 1
+            fi
+          done
+          echo "All security gates passed."

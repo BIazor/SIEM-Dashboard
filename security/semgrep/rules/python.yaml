@@ -1,0 +1,169 @@
+# Project-specific Semgrep rules for the Python backend.
+#
+# These complement the registry packs the pipeline also runs
+# (p/security-audit and p/secrets). Each rule maps to a CWE and an OWASP Top 10
+# category so a finding carries context into the GitHub Security tab.
+#
+# Severity mapping used by the pipeline gate:
+#   ERROR   -> high     (blocks the pipeline)
+#   WARNING -> medium   (reported, does not block)
+#   INFO    -> low      (reported, does not block)
+#
+# Positive and negative cases live in security/semgrep/tests/python.py and are
+# executed by `semgrep --test` on every run.
+rules:
+  - id: aegis-sql-injection-dynamic-query
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL is assembled with an f-string, concatenation or .format() and executed
+      directly. If any part of the string is attacker controlled the query can be
+      rewritten (CWE-89). Use SQLAlchemy select() or text() with bound parameters.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      technology: [sqlalchemy]
+      cwe: ["CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      references:
+        - https://owasp.org/Top10/A03_2021-Injection/
+        - https://docs.sqlalchemy.org/en/20/core/sqlelement.html#sqlalchemy.text
+    patterns:
+      - pattern-either:
+          - pattern: $DB.execute(f"...", ...)
+          - pattern: $DB.exec_driver_sql(f"...", ...)
+          - pattern: $DB.execute("...".format(...), ...)
+          - pattern: $DB.execute(text(f"..."), ...)
+          - pattern: $DB.execute(text("...".format(...)), ...)
+          # Concatenation, including the common "prefix" + value + "suffix"
+          # shape (nested additions) that an expression pattern cannot express.
+          - pattern-regex: (?i)(execute|executemany|exec_driver_sql)\(\s*(text\()?[^\n]*?["'][^"'\n]*["']\s*\+
+      # SQLite PRAGMAs in app/db.py interpolate values that were already coerced
+      # with int(); a PRAGMA cannot carry a SQL statement, so interpolation there
+      # is not an injection sink.
+      - pattern-not-regex: (?i)\bpragma\b
+
+  - id: aegis-command-injection-shell
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A shell interprets a command string. If the string includes a request
+      parameter, event log field or model output, an attacker can run arbitrary
+      commands (CWE-78). Pass an argument list and leave shell=False.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      cwe: ["CWE-78: Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: MEDIUM
+      references:
+        - https://owasp.org/Top10/A03_2021-Injection/
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$FUNC(..., shell=True, ...)
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+          - pattern: subprocess.getoutput(...)
+          - pattern: subprocess.getstatusoutput(...)
+
+  - id: aegis-insecure-hash-algorithm
+    languages: [python]
+    severity: WARNING
+    message: >-
+      MD5 and SHA-1 are not collision resistant and are unsuitable for
+      integrity, signatures or password storage (CWE-327). Use SHA-256 for
+      digests and scrypt/argon2/bcrypt for passwords.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      cwe: ["CWE-327: Use of a Broken or Risky Cryptographic Algorithm"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: HIGH
+      impact: MEDIUM
+      likelihood: LOW
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+          - pattern: hashlib.new("md5", ...)
+          - pattern: hashlib.new("sha1", ...)
+
+  - id: aegis-hardcoded-credential
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A credential-looking name is assigned a literal value. Committed secrets
+      leak through repository history even after they are deleted (CWE-798).
+      Read the value from the environment and rotate the exposed credential.
+      Portable secrets are also blocked by the Gitleaks job.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      cwe: ["CWE-798: Use of Hard-coded Credentials"]
+      owasp: ["A07:2021 - Identification and Authentication Failures"]
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: LOW
+    patterns:
+      - pattern-either:
+          - pattern: $NAME = "$VALUE"
+          - pattern: '$NAME: str = "$VALUE"'
+      - metavariable-regex:
+          metavariable: $NAME
+          regex: (?i)^(.*_)?(password|passwd|pwd|secret|api_key|apikey|access_token|auth_token|private_key)$
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: ^.{8,}$
+      # Placeholders, templates and test fixtures are not credentials.
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?i)^(?!.*(example|placeholder|changeme|change-me|dummy|test|your[-_]|<|\{\{|\$\{)).*$
+
+  - id: aegis-disabled-tls-verification
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification is disabled, so the client accepts any
+      certificate and an on-path attacker can impersonate the server (CWE-295).
+      Enable verification and trust the correct CA instead.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      cwe: ["CWE-295: Improper Certificate Validation"]
+      owasp: ["A02:2021 - Cryptographic Failures"]
+      confidence: HIGH
+      impact: HIGH
+      likelihood: LOW
+    patterns:
+      - pattern-either:
+          - pattern: httpx.$METHOD(..., verify=False, ...)
+          - pattern: httpx.Client(..., verify=False, ...)
+          - pattern: requests.$METHOD(..., verify=False, ...)
+          - pattern: $CTX.check_hostname = False
+          - pattern: ssl._create_unverified_context(...)
+          - pattern: ssl.CERT_NONE
+
+  - id: aegis-dynamic-code-execution
+    languages: [python]
+    severity: ERROR
+    message: >-
+      eval/exec/__import__ turn data into code. When the input can be influenced
+      by a user, alert payload or model output this is remote code execution
+      (CWE-95). Use an allow-list of operations instead.
+    metadata:
+      category: security
+      subcategory: [vuln]
+      cwe: ["CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code ('Eval Injection')"]
+      owasp: ["A03:2021 - Injection"]
+      confidence: MEDIUM
+      impact: HIGH
+      likelihood: LOW
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: __import__($NAME)

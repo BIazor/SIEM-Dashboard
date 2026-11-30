@@ -1,5 +1,9 @@
 name: CI
 
+# Lint, tests and dependency audits. Security scanning (Semgrep, Gitleaks and
+# SARIF reporting) lives in .github/workflows/security-pipeline.yml, so the same
+# scan is not executed twice on a pull request.
+
 on:
   push:
     branches: [main]
@@ -71,13 +75,3 @@ jobs:
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=high
 
-  secrets:
-    name: Secret scan
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

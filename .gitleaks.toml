@@ -1,0 +1,25 @@
+# Secret detection configuration for CI and local runs.
+#
+# The default rule set (API keys, access tokens, private keys, cloud
+# credentials, generic passwords) is maintained inside the gitleaks binary. We
+# extend it instead of copying it so new upstream detections are picked up when
+# the pinned version is bumped.
+#
+# Every allowlist below must explain why the match cannot be a live credential.
+title = "Aegis SOC gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "npm lock files contain package integrity hashes, not credentials."
+paths = [
+  '''frontend/package-lock\.json''',
+]
+
+[[allowlists]]
+description = "Screenshots and the generated README preview are binary artefacts."
+paths = [
+  '''screenshots/''',
+  '''readme-preview\.(html|png)''',
+]

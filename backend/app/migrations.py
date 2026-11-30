@@ -44,7 +44,10 @@ def _add_missing_columns(engine: Engine) -> list[str]:
                 if column.name in existing:
                     continue
                 type_sql = column.type.compile(dialect=engine.dialect)
-                conn.execute(
+                # Table names, column names and types come from the SQLAlchemy models,
+                # not from request data, and SQLite cannot bind identifiers. This is a
+                # documented false positive for the injection rule.
+                conn.execute(  # nosemgrep: aegis-sql-injection-dynamic-query
                     text(f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" {type_sql}')
                 )
                 added.append(f"{table.name}.{column.name}")
